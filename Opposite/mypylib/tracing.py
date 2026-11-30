@@ -175,7 +175,9 @@ def main(Xinit, monento, otherpar,i,n,thread):
     pGeV=np.linalg.norm(monento)/1e3 # monento unit in MeV
     EGeV=math.sqrt(pGeV*pGeV+mGeV*mGeV)
     Ekg=EGeV*1e9*efundamental/(cc**2)
-    
+    EkGeV=EGeV-mGeV
+    if EkGeV<5e-3:  # 小于5MeV的粒子全部过滤掉
+        return (i, np.array([]),0, [],[]) 
     rigidity = pGeV / abs(charge) if charge != 0 else pGeV  # GV
     velosity=cc*monento/1e6/EGeV           # 相对论性的速度v=beta=动量/能量，距离单位km，时间单位s
     v=pGeV/EGeV                         # beta
