@@ -1,8 +1,9 @@
 # 代码 Bug 审查报告
 
 > 审查范围：`Opposite/`（GEANT4 模拟 + Python 两层调度）、`Opposite/combine/`（ROOT 合并库）、`Analysis/`（通量分析）。
-> 审查时间：2026-10-22（初版）→ 2026-10-25（全文重审）→ 2026-11-11（衰变追踪整合评审）
+> 审查时间：2026-10-22（初版）→ 2026-10-25（全文重审）→ 2026-11-11（衰变追踪整合评审）→ 2026-12-04（粒子打转修复 + 15 MeV 每步截断 + 能量守恒校验评审）
 > 更新：2026-11-11 —— 用户对 `manager.py` 与 `mypylib/tracing*.py` 做了较大改动（新增 `tracingDecay.py`，把粒子衰变整合进主循环），本次针对这部分逐行核对，新增 🔴-8/9、🟠-20/21/22、🟡-40/41 等 7 条问题。
+> 更新：2026-12-04 —— 用户又提交 4 个改动（`cad31af`/`8dfc778`/`29d72f8`/`eaaa2b4`），核对了 SteppingAction/TrackingAction/RunAction/tracing 系列，🟠-16/18、🟡-18/38 已解决。
 > 说明：按严重程度分为 🔴 严重 / 🟠 中等 / 🟡 轻微。每条标注状态：✅ 已修复 / ⚠️ 修复有误或不完整 / ⬜ 待修复 / 🆕 本次新增。
 
 ---
@@ -34,6 +35,29 @@
 - 🟠-19（`ParticleSelect` 核子条件 `>1e10`）已随 `ParticleSelect1` 的引入修正为 `>1e9`（✅）。
 - 新增的 `tracingDecay.py` 衰变分支存在**两个严重问题**（🔴-8/🔴-9）：`DecayProducts` 把字符串名字当 PID 列、且衰变产物动量/质量单位用 GeV 而主流程用 MeV。二者导致衰变产物一旦混入主粒子列表，dtype 变字符串 / 量纲错 1000 倍。**当前只在"中子（几乎不衰变）"下测试过，一旦有 μ/π 等短寿命粒子触发衰变分支就会出错。**
 - 另有 `rLow`/`rHigh` 用 `max_events=1` 无法终止积分（🟠-20，用户已在 `sVmfp` 发现同类问题并改用 `terminal=True`，但漏改这两处）、`TFANG(seed=42)` 固定随机种子（🟠-21）等。
+
+---
+
+## 本次改动评审结论（2026-12-04 更新）
+
+用户在 `1a14d26` 之后又提交了 4 个改动（`cad31af`、`8dfc778`、`29d72f8`、`eaaa2b4`），核心是修「粒子在 GEANT4 中打转」的 bug，主要涉及：
+
+- `src/SteppingAction.cc` + `include/TrackingAction.hh`（新增 `MyTrackInfo`）+ `src/TrackingAction.cc`：
+  - **粒子打转检测**——`MyTrackInfo` 记录每个 track 的起始位置与连续 Transportation 步数 `fN`，当 `nStep>100000` 且净位移 `<5%×轨迹长度` 时判定被磁场困住做回旋「打转」，`fStopAndKill`（旧的 `flytime>1e13ns && n>100` 打转逻辑已删除）。
+  - **15 MeV 每步截断**——`parentID>0 && !isNeutrino(12/14/16) && KE<15MeV → fStopAndKill`，即 `LOW_ENERGY_CUT.md` 的「方案 A 变体 1」，与 `MyStackingAction`（15 MeV）构成双重截断。
+- `src/RunAction.cc`：MAGIC + count 写入从 `if(count)` 内移到外面**无条件写**，修复 count==0 时 Python 端找不到 MAGIC 的边界 bug。
+- `mypylib/tracingDecay.py`：能量守恒判定从 β 绝对误差（`|vβ-β|>1e-6`）改为 γ 相对误差（`|vγ-γ|/γ>1e-2`）；`solve_ivp` 加 `rtol=1e-6, atol=1e-8`；修复衰变事件索引 `sol.t_events[3] → sol.t_events[2+n1]`。
+- `manager.py`：`DataSetting` 跳过 `result==0`（能量不守恒）事件。
+- `mypylib/tracing.py`：追踪前过滤动能 <5 MeV 的粒子。
+- 新增 `Opposite/LOW_ENERGY_CUT.md`（低能截断方案文档）。
+
+**总体结论**：
+- 🟠-18（父粒子记录 `parentID>0`）**已修复**：`TrackingAction` 去掉 `>0` 条件、无条件记录，primary 直接子代也能被 `find(parentID)` 查到。残留：`G4int parentID` 现声明未使用（死变量）。
+- 🟠-16（manager 读 `count` 未用于切片）**已修复**：现用 `raw_data = stderr[idx+12:idx+12+count*88]`。
+- 🟡-18（`SteppingAction::n` 跨 track 串扰）**已随打转检测重写解决**：新逻辑改用 `MyTrackInfo::fN`（per-track），但 `SteppingAction.hh` 的 `n` 成员声明仍残留为死代码。
+- 🟡-38（`SteppingAction` 中 `dE` 除零）**已解决**：`dE` 整行被注释删除。
+- 🟡-30（能量阈值不统一）：输运侧 stacking/stepping 现已一致（均 15 MeV），但记录侧 SD1/SD2 仍 5 MeV、Air/Orbit 仍 30 MeV，仍未完全统一。
+- 🔴-8（衰变产物字符串当 PID）**仍待修复**（`tracingDecay.py:194` 仍是 `daughter_names[0]`）；🔴-3（能量精确匹配 + `switch(A)` default 未初始化 `row`）**仍待修复**。
 
 ---
 
@@ -298,7 +322,7 @@ delete currentTree;                           // ❌ 双重释放（TFile 也拥
 
 ---
 
-### 🟠-16. `manager.py` 读取了 `count` 却未用于切片　【⬜ 待修复】
+### 🟠-16. `manager.py` 读取了 `count` 却未用于切片　【✅ 已修复】
 
 **文件**：`Opposite/manager.py:84`
 
@@ -322,7 +346,7 @@ idxInA = AreaFilter(xyz, xyzlocal, ARange[3])   # ❌ 仍只传 3 个参数 → 
 
 ---
 
-### 🟠-18. 【🆕 本次新增】`TrackingAction` 父粒子信息记录逻辑错误，pPID/ParentParticalName 几乎恒为默认值
+### 🟠-18. 【🆕 本次新增】`TrackingAction` 父粒子信息记录逻辑错误，pPID/ParentParticalName 几乎恒为默认值　【✅ 已修复（2026-12）】
 
 **文件**：`Opposite/src/TrackingAction.cc:29-47`、`SphericalSystemSDinAir.cc:127-139`（消费方）
 
@@ -413,7 +437,7 @@ else:
 
 ## 🟡 轻微问题 / 潜在风险
 
-### 🟡-18. `SteppingAction::n` 成员变量跨 track 计数串扰　【⬜ 待修复】
+### 🟡-18. `SteppingAction::n` 成员变量跨 track 计数串扰　【✅ 已解决（2026-12，打转检测改用 MyTrackInfo::fN）】
 
 **文件**：`Opposite/include/SteppingAction.hh:28`、`Opposite/src/SteppingAction.cc:39-44`
 
@@ -572,7 +596,7 @@ G4double dtest = pos.unit().dot(dpp.unit());   // 计算后未使用
 
 本次把 `GetGlobalTime()`（被注释）换成了 `GetLocalTime()`。物理上"粒子到达探测器的时刻"应使用**全局时间**（`GetGlobalTime`），local time 是粒子自身的局部时（对速度接近 c 的粒子，二者差异可观）。若下游用 Time 列做到达时间/飞行时间分析，此改动会引入系统偏差。请确认是刻意还是误改。
 
-### 🟡-38. 【🆕 本次新增】`SteppingAction` 中 `dE` 除零潜在
+### 🟡-38. 【🆕 本次新增】`SteppingAction` 中 `dE` 除零潜在　【✅ 已解决（2026-12，`dE` 已注释删除）】
 
 **文件**：`Opposite/src/SteppingAction.cc:37`
 

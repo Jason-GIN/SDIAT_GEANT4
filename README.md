@@ -2,7 +2,7 @@
 
 > **作者**：GIN
 > **版本**：基于 Geant4 11.3.0 + ROOT + Python 3.10
-> **日期**：2026-10-22（总览）→ 2026-11-11（整合可衰变粒子追踪 `tracingDecay.py`）→ 2026-11-23（6 种初级核素、轨道观测点、可开关大气探测器）
+> **日期**：2026-10-22（总览）→ 2026-11-11（整合可衰变粒子追踪 `tracingDecay.py`）→ 2026-11-23（6 种初级核素、轨道观测点、可开关大气探测器）→ 2026-12-04（粒子打转修复 + 15 MeV 每步截断 + 能量守恒校验）
 
 ---
 
@@ -21,10 +21,13 @@
 
 项目采用**两层递进式模拟**：第一层用 GEANT4 模拟大气簇射，第二层用 Python 数值积分地磁场反推次级粒子轨迹，判断哪些能逃逸回轨道。
 
-**本次（2026-11）新增能力**：
+**近期新增能力**：
 1. **初级粒子扩展到 6 种核素**：H、He、C、O、Si、Fe，各自一套 54 bin 能量网格（`E[6][54]`）。
 2. **轨道观测点**：追踪阶段在 5 个海拔（380 / 400 / 565 / 600 / 700 km）设置非终止观测事件，记录粒子穿越这些高度时的状态，用于计算不同轨道高度的通量。
 3. **可开关大气探测器**：新增宏命令 `/Geo/SphereDetector on/off`，可在不需要大气内部逐公里记录时关闭 SD4/SDinAir 以大幅提速。
+4. **粒子打转检测**（2026-12）：`SteppingAction` 配合 `MyTrackInfo` 记录每个 track 的起始位置，当粒子连续输运 10 万步以上、净位移 < 5% 轨迹长度时，判定为被地磁场困住做回旋「打转」，立即终止（`fStopAndKill`），避免浪费计算。
+5. **15 MeV 每步能量截断**（2026-12）：`SteppingAction::UserSteppingAction` 在每一步对次级粒子（保留中微子）做 `动能 < 15 MeV` 判断，低于阈值即停止输运，与 stacking 出生时截断双重把关。
+6. **能量守恒校验**（2026-12）：`tracingDecay.py` 用洛伦兹因子 γ 的相对误差（>1%）校验追踪前后能量守恒，不守恒的事件在 `manager.py` 中直接抛弃。
 
 ---
 
@@ -101,6 +104,7 @@ SDIAT_GEANT4/
         └── 可衰变粒子（μ/π/K/n 等）→ tracingDecay.main()
               追踪到衰变弧长时用 pyFANG 生成衰变产物，产物并入下一轮
       tracing.main() / tracingDecay.main() 用 IGRF14 磁场 + scipy.solve_ivp 追踪轨迹
+      （追踪前先过滤动能 <5 MeV 的粒子；tracingDecay 用洛伦兹因子 γ 校验能量守恒，相对误差 >1% 则抛弃该事件）
       → 撞到 90 km 稠密大气 → Hitlist（记录击中位置）
       → 逃逸到 400 km → Parlist（进入下一轮 Secondary）
       → 沿途在 5 个轨道观测点（380/400/565/600/700 km）记录穿越状态 → Hitlist 的 Height 列
@@ -230,7 +234,7 @@ python3 submit.py                                    # 提交到 HTCondor
 | 轨道观测点 | 380 / 400 / 565 / 600 / 700 km | Python 追踪层非终止观测事件 |
 | 磁场模型 | 全局偶极（C++）/ IGRF14 2025（Python） | C++ `/field/SetType globaldipole` |
 | 物理列表 | FTFP_BERT_HP | 高精度强子物理 |
-| 堆栈截断能 | 5 MeV（次级粒子） | 低于此能量且非中微子则杀死 |
+| 能量截断 | 15 MeV（次级粒子，保留中微子） | stacking（出生时）+ Stepping（每步）双重截断 |
 | 记录截断能 | SD1/SD2 ≥5 MeV，轨道观测 ≥30 MeV | |
 | 线程数 | 32 | GEANT4 多线程 + Python 32 进程 |
 
@@ -265,3 +269,5 @@ python3 submit.py                                    # 提交到 HTCondor
 3. **相对路径依赖**：`BinaryReader.cc` 依赖 `../ctable/`，需在 `build/` 目录下运行。
 4. **坐标系约定**：涉及 Zenith（天顶）、GTOD（地心地固）、地理/地磁（Apex）等多套坐标的多次转换，Python/C++ 两侧需保持一致（曾出现过坐标变换 bug，已修正）。
 5. **能量网格精确匹配**：Primary 模式下 `/gun/energy` 必须严格等于 `E[6][54]` 中某个 bin 值（经 `unordered_map` 精确查找），否则 `targetrow = -1` 会触发方向缓存越界。批量宏由 `Buildrunmac.cc` 生成，可保证一致。
+6. **粒子打转检测阈值（经验值）**：`SteppingAction` 判定「打转」的条件是连续 Transportation 步数 >100000 且净位移 <5% 轨迹长度（`maxRatio=0.05`）。若担心误杀正常输运（如被磁场大幅偏转的粒子），可放宽该比值。`MyTrackInfo` 由 `TrackingAction` 在每 track 起始时创建，二者须同时启用。
+7. **能量守恒校验**：`tracingDecay.py` 用洛伦兹因子 γ 相对误差 >1% 判不守恒并返回 0，`manager.py` 打印 `Error!!! Energy is not conserved` 后跳过该事件。`tracing` 积分本身仍可能产生轻微能量不守恒，属预期。

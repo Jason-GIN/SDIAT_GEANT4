@@ -2,7 +2,7 @@
 
 > **作者**：GIN  
 > **版本**：基于 Geant4 11.3.0 + ROOT  
-> **日期**：2026-06-05 分析整理；**2026-10-22 修订**（同步到当前代码：54 能量 bin、DirectionMaskCache 优化、SD1=130 km、时间记录、combine/ 与 Analysis/ 等）
+> **日期**：2026-06-05 分析整理；**2026-10-22 修订**（同步到当前代码：54 能量 bin、DirectionMaskCache 优化、SD1=130 km、时间记录、combine/ 与 Analysis/ 等）；**2026-12-04 修订**（SteppingAction 打转检测 + 15 MeV 每步截断、TrackingAction 新增 MyTrackInfo、tracingDecay 能量守恒校验）
 
 ---
 
@@ -103,7 +103,7 @@
 | 磁场模型 | IGRF 一阶偶极（C++）/ IGRF14 2025（Python） | 三种模式可选 |
 | 物理列表 | FTFP_BERT_HP | 高精度强子物理 |
 | 能量分 bin | 54 个 | 质子 22 MeV–90.268 GeV；He 等 22 MeV–178.684 GeV |
-| 粒子截断能 | 15 MeV（堆栈）/ 30 MeV（记录） | 低于此能量的次级粒子被杀死 |
+| 粒子截断能 | 15 MeV（stacking 出生时 + Stepping 每步）/ 记录侧 5–30 MeV | 低于此能量且非中微子的次级粒子被杀死 |
 | Störmer锥数据 | ~13963个方向 | 预计算允许方向 |
 
 ---
@@ -554,14 +554,18 @@ void BuildForMaster() const {
    ```cpp
    void EndOfRunAction(const G4Run* Run) {
        // 非工作线程：将收集的粒子数据通过stderr管道发送
-       // 格式: [4字节count][count×ParticleData结构体]
+       // 格式: [MAGIC 8B][count 4B][count×ParticleData结构体]
        const auto& particles = run->GetAllParticles();
        uint32_t count = particles.size();
+       const uint64_t MAGIC = 0x47494E5F50415254ULL;   // 小端字节序 b"TRAP_NIG"
+       std::cerr.write((char*)&MAGIC, sizeof(MAGIC));   // 无条件写 MAGIC（count==0 时也写）
        std::cerr.write((char*)&count, sizeof(count));
-       std::cerr.write((char*)particles.data(), count * sizeof(ParticleData));
+       if (count)
+           std::cerr.write((char*)particles.data(), count * sizeof(ParticleData));
+       std::cerr.flush();
    }
    ```
-   **这是GEANT4与Python通信的关键机制**——利用stderr管道传输二进制粒子数据。
+   **这是GEANT4与Python通信的关键机制**——利用stderr管道传输二进制粒子数据。MAGIC 前缀用于在 GEANT4 自身的 `G4cerr` 日志（"G4WT…"）中定位二进制流起点；2026-12 起 MAGIC/count 改为无条件写入，避免 count==0 时 Python 端找不到 MAGIC。
 
 3. **自定义Run类**：使用 `MyRun` 替代默认 `G4Run`，支持收集 `ParticleData` 向量
 
@@ -575,43 +579,72 @@ void BuildForMaster() const {
 ### 5.8 SteppingAction — 步长动作
 
 **文件**：`include/SteppingAction.hh`, `src/SteppingAction.cc`  
-**功能**：监控长时间飞行的粒子并终止
+**功能**（2026-12 重写）：① 每步对次级粒子做 15 MeV 能量截断；② 检测被地磁场困住「打转」的粒子并终止
 
 ```cpp
 void SteppingAction::UserSteppingAction(const G4Step* step) {
-    // 检测长时间Transportation步骤
-    G4double flytime = step->GetPostStepPoint()->GetProperTime();
-    if (process == "Transportation" && dE < 1.0e11) {
-        n++;
-        // 飞行时间 > 1e13 ns 且连续100步无能量变化 → 杀死
-        if (flytime/ns > 1e+13 && n > 100) {
-            step->GetTrack()->SetTrackStatus(fStopAndKill);
+    G4Track* track = step->GetTrack();
+
+    // ① 15 MeV 每步截断（次级粒子，保留中微子）——与 MyStackingAction 双重把关
+    G4int apdg = std::abs(track->GetDefinition()->GetPDGEncoding());
+    bool isNeutrino = (apdg == 12 || apdg == 14 || apdg == 16);
+    if (track->GetParentID() > 0 && !isNeutrino &&
+        track->GetKineticEnergy() < 15.0*MeV) {
+        track->SetTrackStatus(fStopAndKill);
+        return;
+    }
+
+    // ② 打转检测：MyTrackInfo 记录每 track 的起始位置与连续 Transportation 步数
+    auto* info = static_cast<MyTrackInfo*>(track->GetUserInformation());
+    if (!info) return;   // TrackingAction 未注册时的保险
+    G4int nStep = track->GetCurrentStepNumber();          // per-track 步数
+    G4double labtime = step->GetPostStepPoint()->GetGlobalTime();
+    G4String process = /* 当前步进程名 */;
+
+    if (process == "Transportation" && nStep > 100000 && labtime > 1.0e-3*s) {
+        if (info->IncrementN() > 10000) {                 // 连续 1 万步纯 Transportation
+            G4double netDisp = (pos - info->GetStartPos()).mag();
+            G4double pathLen = track->GetTrackLength();
+            if (pathLen > 0.0 && netDisp < 0.05*pathLen)  // 净位移 < 5% 轨迹长 → 打转
+                track->SetTrackStatus(fStopAndKill);
         }
     } else {
-        n = 0;  // 有能量变化时重置计数器
+        info->ResetN();   // 发生物理过程（散射/衰变等）则清零计数
     }
 }
 ```
+
+**两点说明**：
+1. 旧的「飞行时间 > 1e13 ns 且连续 100 步」打转检测（`flytime` + 成员 `n`）已被这套「净位移 < 5% 轨迹长度」判定取代，成员 `n` 残留为死代码（见 BUG_REPORT 🟡-18）。
+2. `MyTrackInfo`（`G4VUserTrackInformation` 子类，定义在 `TrackingAction.hh`）由 `TrackingAction::PreUserTrackingAction` 在每个 track 起始时创建并 `SetUserInformation`，故打转检测依赖 `TrackingAction` 同时启用。
 
 这个机制防止粒子在地磁场中无限回旋而永远不停止模拟。
 
 ---
 
-### 5.9 TrackingAction — 径迹动作（父子关系追踪）
+### 5.9 TrackingAction — 径迹动作（父子关系追踪 + 打转检测辅助）
 
 **文件**：`include/TrackingAction.hh`, `src/TrackingAction.cc`  
-**功能**：记录每个track的父粒子信息，建立粒子族谱
+**功能**：① 为每个 track 创建 `MyTrackInfo`（供 SteppingAction 打转检测）；② 记录每个 track 的父粒子信息，建立粒子族谱
 
 ```cpp
 void PreUserTrackingAction(const G4Track* track) {
-    // 将当前track的信息（名称+PDG编码）存入map
+    // ① 创建 MyTrackInfo（记录起始位置 + 打转步数计数），供 SteppingAction 读取
+    auto* info = new MyTrackInfo(track->GetPosition());
+    const_cast<G4Track*>(track)->SetUserInformation(info);  // 自动 delete 旧 info
+
+    // ② 将当前track的信息（名称+PDG编码）存入map
     // key = trackID, value = ParentInfo{name, pdg}
     // 这样TrackerSD在记录hit时可以查询父粒子信息
-    (*localMap)[trackID] = {def->GetParticleName(), def->GetPDGEncoding()};
+    if (localMap->find(trackID) == localMap->end()) {
+        (*localMap)[trackID] = {def->GetParticleName(), def->GetPDGEncoding()};
+    }
 }
 ```
 
 使用 `G4ThreadLocal` 保证多线程安全——每个线程有独立的map。
+
+> 注意（2026-12）：已去掉旧代码里 `if (parentID > 0)` 的条件（该条件导致 primary 直接子代不被记录，`pPID`/`ParentParticalName` 几乎恒为默认值，见 BUG_REPORT 🟠-18），现无条件记录所有 track；残留 `G4int parentID` 为未使用死变量。`MyTrackInfo` 类（含 `fStartPos`、`fN`、`IncrementN()/ResetN()`）定义在同名头文件中。
 
 ---
 
@@ -903,6 +936,10 @@ def main(Xinit, monento, otherpar, i, n, thread):
     # monento: 动量 [px, py, pz] (MeV)
     # otherpar: [静质量(MeV), 电荷(e), 磁场强度 B(nT)]
 
+    # 动能 <5 MeV 的粒子直接过滤，不追踪（2026-12）
+    if EkGeV < 5e-3:    # 5e-3 GeV = 5 MeV
+        return (i, np.array([]), 0, [], [])
+
     rigidity = pGeV / abs(charge) if charge != 0 else pGeV  # GV（磁刚度）
     beta = pGeV / EGeV                                       # v/c
 
@@ -948,12 +985,12 @@ def XVDinkm(t, XV, dfp, qcharge, Ekg):
 
 | 事件 | 条件 | 行为 |
 |------|------|------|
+| `rLow` | r < 90+6371 km | **终止积分**（`terminal=True`，撞入稠密大气） |
+| `rHigh` | r > 100000 km | **终止积分**（`terminal=True`，逃离地磁场） |
+| 5 个 `Det` 观测点 | r = 380/400/565/600/700 km | **记录不终止**（`terminal=False`，双向 `direction=0`） |
 | `sVmfp` | `s - dfp`（到达抽样衰变弧长） | **终止积分**（`terminal=True`），触发衰变 |
-| `rLow` | r < 90+6371 km | 记录撞入大气（`max_events=1`） |
-| `rHigh` | r > 100000 km | 记录逃离地磁场（`max_events=1`） |
-| `rDetector` | r < 400+6371 km | 记录到达轨道高度（`max_events=np.inf`，双向 `direction=0`） |
 
-> ⚠️ 注意：`rLow`/`rHigh` 这里用的是 `max_events=1` 而非 `terminal=True`，scipy 的 `max_events` 语义是"事件数**超过**该值才终止"，单次事件并不会停止积分（详见 BUG_REPORT 🟠-20）。`tracing.py` 中两者是 `terminal=True`。
+> 注（2026-12）：`rLow`/`rHigh` 已从 `max_events=1` 改回 `terminal=True`（修复 BUG_REPORT 🟠-20）；观测点由单个 `rDetector` 扩为 5 个海拔的 `make_complex_rDetector`，对应 `solve_ivp` 的 `events=[rLow, rHigh, *Det_events_list, sVmfp]`。
 
 #### 衰变长度抽样
 
@@ -984,22 +1021,30 @@ daughters = gen.GetDecays(0)                       # [n_daughters, 4] = [px, py,
 
 ```python
 # otherpar = [静质量(MeV), 电荷(e), B(nT), PID]
-# 返回 (res, plist)：
+# 返回 (res, plist) 或 0（能量不守恒）：
 #   res   = datasplit(...)  # 5 元组，同 tracing.main 的返回结构
 #   plist = 衰变产物数组（若未衰变则为 []）
-if len(sol.y_events[3]) == 0:      # sVmfp 未触发 → 粒子在到达边界/时限前未衰变
+n1 = len(Det_events_list)                     # 观测点个数 = 5
+res = datasplit(i, sol.y_events[0:2+n1], sol.t_events[0:2+n1], n1, ...)
+if len(sol.y_events[2+n1]) == 0:              # sVmfp 未触发 → 未衰变
     return (res, [])
-else:                              # 粒子衰变
-    x,y,z,vx,vy,vz,s = sol.y_events[3][0]   # 衰变点状态
-    newmome = pGeV * [vx,vy,vz] / |v|       # 衰变点动量方向（GeV）
+else:                                         # 粒子衰变
+    x,y,z,vx,vy,vz,s = sol.y_events[2+n1][0]  # 衰变点状态
+    # 能量守恒校验：γ 相对误差 >1% 则判不守恒，返回 0（由 manager 抛弃）
+    vgamma = 1/sqrt(1 - (v*1e3/cc)**2)
+    if abs(vgamma - gamma)/gamma > 1e-2:
+        return 0
+    newmome = pGeV * [vx,vy,vz] / |v|         # 衰变点动量方向（GeV）
     halfplist = DecayProducts(int(PID), newmome)
-    plist = hstack([loc, halfplist[:,0:5], t_events[3], halfplist[:,5:]])  # 11 列
+    plist = hstack([loc, halfplist[:,0:5], t_events[2+n1], halfplist[:,5:]])  # 11 列
     return (res, plist)
 ```
 
 `plist` 沿用 11 列约定 `[x,y,z, px,py,pz, E, PID, t, charge, m]`，由 `manager.Dtracing → DataSetting(dfactor=1)` 收集为 `splist`，再 `vstack` 进稳定粒子列表参与下一轮追踪。
 
-> ⚠️ 注意：当前 `DecayProducts` 的第 5 列（PID）写的是 `daughter_names[0]`（字符串，且是**第一条衰变道**的名字），且动量/质量单位为 GeV 而原始粒子列表为 MeV，存在单位与类型不一致（详见 BUG_REPORT 🔴-8/🔴-9）。
+> 2026-12 更新：① `solve_ivp` 增加 `rtol=1e-6, atol=1e-8` 提高积分精度；② 能量守恒判定由 β 绝对误差（`|vβ-β|>1e-6`）改为 γ 相对误差（`|vγ-γ|/γ>1e-2`），不守恒时 `main` 返回 0，`manager.DataSetting` 打印 `Error!!! Energy is not conserved` 并 `continue` 跳过该事件；③ 衰变事件索引由 `sol.y_events[3]` 修正为 `sol.y_events[2+n1]`（n1=5 个观测点）。
+
+> ⚠️ 注意：🔴-8 仍未修复——`DecayProducts` 的第 5 列（PID）写的是 `daughter_names[0]`（字符串，且是**第一条衰变道**的名字）；🔴-9（动量/质量单位 GeV vs MeV）已在 `px,py,pz,mass = daughters_4mom.T * 1e3` 处统一为 MeV。
 
 ---
 
