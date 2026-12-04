@@ -33,7 +33,8 @@
 #include "FieldMessenger.hh"
 #include "G4ChordFinder.hh"
 #include "G4Mag_UsualEqRhs.hh"
-#include "G4DormandPrinceRK78.hh"
+// #include "G4DormandPrinceRK78.hh"
+#include "G4ClassicalRK4.hh"
 
 // #include "G4Threading.hh"
 
@@ -479,9 +480,9 @@ namespace Test02
 
     G4FieldManager *fieldMgr = new G4FieldManager(threadField);
     G4Mag_UsualEqRhs *equation = new G4Mag_UsualEqRhs(threadField);
-    G4MagIntegratorStepper *stepper = new G4DormandPrinceRK78(equation);
+    G4MagIntegratorStepper *stepper = new G4ClassicalRK4(equation);
     // fieldMgr->SetDetectorField(magField);
-    G4double minStep = 1 * cm;
+    G4double minStep = 1 * m;
     G4ChordFinder *chordFinder = new G4ChordFinder(threadField, minStep, stepper);
     // fieldMgr->CreateChordFinder(threadField); // 这一句是自动设置计算积分，
     fieldMgr->SetChordFinder(chordFinder);

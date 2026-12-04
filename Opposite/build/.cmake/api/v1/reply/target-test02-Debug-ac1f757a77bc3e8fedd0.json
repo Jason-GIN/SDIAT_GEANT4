@@ -175,7 +175,8 @@
 				17,
 				18,
 				19,
-				20
+				20,
+				21
 			]
 		}
 	],
@@ -507,14 +508,14 @@
 				17,
 				18,
 				19,
-				20
+				20,
+				21
 			]
 		},
 		{
 			"name" : "Header Files",
 			"sourceIndexes" : 
 			[
-				21,
 				22,
 				23,
 				24,
@@ -534,7 +535,10 @@
 				38,
 				39,
 				40,
-				41
+				41,
+				42,
+				43,
+				44
 			]
 		}
 	],
@@ -586,6 +590,12 @@
 			"backtrace" : 1,
 			"compileGroupIndex" : 0,
 			"path" : "src/FieldMessenger.cc",
+			"sourceGroupIndex" : 0
+		},
+		{
+			"backtrace" : 1,
+			"compileGroupIndex" : 0,
+			"path" : "src/IGRF14.cc",
 			"sourceGroupIndex" : 0
 		},
 		{
@@ -703,6 +713,11 @@
 		},
 		{
 			"backtrace" : 1,
+			"path" : "include/IGRF14.hh",
+			"sourceGroupIndex" : 1
+		},
+		{
+			"backtrace" : 1,
 			"path" : "include/MyMagneticField.hh",
 			"sourceGroupIndex" : 1
 		},
@@ -769,6 +784,11 @@
 		{
 			"backtrace" : 1,
 			"path" : "include/TrackingAction.hh",
+			"sourceGroupIndex" : 1
+		},
+		{
+			"backtrace" : 1,
+			"path" : "include/igrf14_gh.hh",
 			"sourceGroupIndex" : 1
 		}
 	],

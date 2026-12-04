@@ -310,6 +310,30 @@ src/FieldMessenger.cc.s:
 	$(MAKE) $(MAKESILENT) -f CMakeFiles/test02.dir/build.make CMakeFiles/test02.dir/src/FieldMessenger.cc.s
 .PHONY : src/FieldMessenger.cc.s
 
+src/IGRF14.o: src/IGRF14.cc.o
+.PHONY : src/IGRF14.o
+
+# target to build an object file
+src/IGRF14.cc.o:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/test02.dir/build.make CMakeFiles/test02.dir/src/IGRF14.cc.o
+.PHONY : src/IGRF14.cc.o
+
+src/IGRF14.i: src/IGRF14.cc.i
+.PHONY : src/IGRF14.i
+
+# target to preprocess a source file
+src/IGRF14.cc.i:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/test02.dir/build.make CMakeFiles/test02.dir/src/IGRF14.cc.i
+.PHONY : src/IGRF14.cc.i
+
+src/IGRF14.s: src/IGRF14.cc.s
+.PHONY : src/IGRF14.s
+
+# target to generate assembly for a file
+src/IGRF14.cc.s:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/test02.dir/build.make CMakeFiles/test02.dir/src/IGRF14.cc.s
+.PHONY : src/IGRF14.cc.s
+
 src/MyMagneticField.o: src/MyMagneticField.cc.o
 .PHONY : src/MyMagneticField.o
 
@@ -677,6 +701,9 @@ help:
 	@echo "... src/FieldMessenger.o"
 	@echo "... src/FieldMessenger.i"
 	@echo "... src/FieldMessenger.s"
+	@echo "... src/IGRF14.o"
+	@echo "... src/IGRF14.i"
+	@echo "... src/IGRF14.s"
 	@echo "... src/MyMagneticField.o"
 	@echo "... src/MyMagneticField.i"
 	@echo "... src/MyMagneticField.s"

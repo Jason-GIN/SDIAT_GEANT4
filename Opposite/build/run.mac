@@ -7,6 +7,9 @@
 # Initialize kernel
 /field/enable true
 /field/SetType globaldipole
+#/field/SetType igrf
+#/field/SetIGRFDate 2025.0    
+#/field/SetIGRFDegree 13      
 /field/Geolocation 1 25 -160 degree
 
 /Geo/lat 25.0 deg
@@ -33,4 +36,4 @@
 
 
 #
-/run/beamOn 1000
+/run/beamOn 100

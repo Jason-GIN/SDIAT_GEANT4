@@ -1,4 +1,5 @@
 #include "MyMagneticField.hh"
+#include "IGRF14.hh"
 #include "globals.hh"
 #include "G4PhysicalConstants.hh"
 #include "G4SystemOfUnits.hh"
@@ -29,7 +30,7 @@ MyMagneticField::MyMagneticField(G4bool FieldEnabled,
 MyMagneticField *MyMagneticField::Clone() const
 {
 
-    MyMagneticField *clonedField = new MyMagneticField();
+        MyMagneticField *clonedField = new MyMagneticField();
 
     // 复制所有成员变量
     clonedField->fFieldType = fFieldType;
@@ -39,6 +40,9 @@ MyMagneticField *MyMagneticField::Clone() const
     // clonedField->fFieldRadius = fFieldRadius;
     clonedField->fFieldEnabled = fFieldEnabled;
     clonedField->fFieldTypeEnum = fFieldTypeEnum;
+    clonedField->fIGRFDate = fIGRFDate;
+    clonedField->fIGRFDegree = fIGRFDegree;
+    clonedField->fIGRFEval = fIGRFEval;   // 复制预计算表（值拷贝，避免线程共享）
     return clonedField;
 }
 
@@ -114,6 +118,7 @@ void MyMagneticField::GetFieldValue(const G4double Track[7], G4double B[3]) cons
         case FieldType::kUniform: UniformField(Track, B); break;
         case FieldType::kDipole: DipoleField(Track, B); break;
         case FieldType::kGlobalDipole: GlogalDipoleField(Track, B); break;
+        case FieldType::kIGRF: IGRFField(Track, B); break;
         default: B[0]=B[1]=B[2]=0.0;
     }
 
@@ -274,3 +279,37 @@ void MyMagneticField::GlogalDipoleField(const G4double Track[7], G4double B[3]) 
 
     return;
 }
+
+//....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
+// IGRF14 全局磁场（第 13 阶完整球谐展开，与 Python 追踪层的 myigrf14 一致）
+//
+// 坐标约定与 GlogalDipoleField 相同：Track[0..2] 为地心直角坐标（z 指向地理
+// 北极，单位 mm，GEANT4 内部单位）。返回 B[0..2] 单位为 tesla。
+//
+// igrf14_cartesian 需要 [km] 输入并返回 [nT]，这里做单位换算：
+//   Track[mm] / km -> [km]；  B[nT] * (1e-9*tesla) -> [tesla]
+void MyMagneticField::IGRFField(const G4double Track[7], G4double B[3]) const
+{
+    double x = Track[0] / km;
+    double y = Track[1] / km;
+    double z = Track[2] / km;
+
+    // 防御：地心距离过近时（< 3485 km，IGRF14 文档规定的最低有效半径），
+    // 直接返回零场，避免 ratio = 6371.2/r 发散产生 inf/NaN。
+    // 实际模拟中粒子始终位于 r ~ 6371 km 以上，此分支不会触发。
+    double r2 = x*x + y*y + z*z;
+    if (r2 < 3485.0 * 3485.0) {
+        B[0] = B[1] = B[2] = 0.0;
+        return;
+    }
+
+    double Bx_nT, By_nT, Bz_nT, f;
+    fIGRFEval.cartesian(x, y, z, Bx_nT, By_nT, Bz_nT, f);
+
+    B[0] = Bx_nT * (1e-9) * tesla;
+    B[1] = By_nT * (1e-9) * tesla;
+    B[2] = Bz_nT * (1e-9) * tesla;
+
+    return;
+}
+

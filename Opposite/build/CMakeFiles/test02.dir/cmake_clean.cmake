@@ -13,6 +13,8 @@ file(REMOVE_RECURSE
   "CMakeFiles/test02.dir/src/EventAction.cc.o.d"
   "CMakeFiles/test02.dir/src/FieldMessenger.cc.o"
   "CMakeFiles/test02.dir/src/FieldMessenger.cc.o.d"
+  "CMakeFiles/test02.dir/src/IGRF14.cc.o"
+  "CMakeFiles/test02.dir/src/IGRF14.cc.o.d"
   "CMakeFiles/test02.dir/src/MyMagneticField.cc.o"
   "CMakeFiles/test02.dir/src/MyMagneticField.cc.o.d"
   "CMakeFiles/test02.dir/src/MyStackingAction.cc.o"

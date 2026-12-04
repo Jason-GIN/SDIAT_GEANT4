@@ -5,6 +5,8 @@
 #include "G4UIdirectory.hh"
 #include "G4UIcmdWithAString.hh"
 #include "G4UIcmdWithADoubleAndUnit.hh"
+#include "G4UIcmdWithADouble.hh"
+#include "G4UIcmdWithAnInteger.hh"
 #include "G4UIcmdWith3VectorAndUnit.hh"
 #include "G4UIcmdWithoutParameter.hh"
 #include "G4UIcmdWithABool.hh"
@@ -33,7 +35,9 @@ private:
     G4UIcmdWith3VectorAndUnit* fSetUniformFieldParametersCmd;
     G4UIcmdWithABool* fEnableFieldCmd;
     G4UIcmdWithAString* fSetFieldTypeCmd;
-    
+    G4UIcmdWithADouble* fSetIGRFDateCmd;
+    G4UIcmdWithAnInteger* fSetIGRFDegreeCmd;
+
     //G4UIcmdWithADoubleAndUnit* fSetFieldStrengthCmd;
     //G4UIcmdWith3VectorAndUnit* fSetFieldRegionCenterCmd;
     //G4UIcmdWithADoubleAndUnit* fSetFieldRegionRadiusCmd;
